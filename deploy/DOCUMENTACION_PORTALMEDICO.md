@@ -183,6 +183,7 @@ Registro, acreditación, especialidades y directorio público de fonoaudiólogos
 |---|---|---|---|
 | POST | `registrar/` | Público | Crea profesional + acreditación `PENDIENTE` |
 | POST | `login/` | Público | `{ email_o_rut, password }` → `{ refresh, access, profesional }` (claim `id_profesional`) |
+| POST | `token/renovar/` | Público (el `refresh` es la credencial) | `{ refresh }` → `{ access }`. 401 si el refresh venció, no es de profesional o la cuenta está inactiva. Lo usa la app móvil (`Movil_Fono`) para no pedir login cada 60 min |
 | GET | `perfil/` | Profesional | Perfil propio completo |
 | PATCH | `perfil/editar/` | Profesional | Edita datos de contacto (whitelist, nunca `password`/`estado_cuenta_profesional`) |
 | PUT | `perfil/password/` | Profesional | Cambia contraseña (exige la actual + revalida fortaleza) |
@@ -236,6 +237,8 @@ Datos de los pacientes. Endpoint base: `api/pm/clientes/`.
 | Método | Endpoint | Acceso | Descripción |
 |---|---|---|---|
 | POST | `registrar/` | Público | Alta de paciente, o activación de su ficha de invitado (ver 8.2) |
+| POST | `login/` | Público | `{ identificador, password }` → `{ refresh, access, cliente }` (claim `id_cliente`) |
+| POST | `token/renovar/` | Público (el `refresh` es la credencial) | `{ refresh }` → `{ access }`. 401 si el refresh venció, no es de paciente o la cuenta está inactiva |
 | GET | `listar/?buscar=texto` | Profesional o Admin | Lista pacientes activos |
 | GET | `<id_cliente>/` | Profesional o Admin | Detalle |
 | PUT/PATCH | `<id_cliente>/editar/` | Admin | Edición (solo admin) |
@@ -488,8 +491,8 @@ Documentada aquí para que quien retome el código sepa qué falta, no para "den
 
 | App | Prefijo | Público | Requiere JWT (Paciente) | Requiere JWT (Profesional) | Requiere JWT (Admin) |
 |---|---|---|---|---|---|
-| `PmMedico` | `api/pm/medicos/` | `registrar/`, `login/`, `directorio/`, `especialidades/listar/`, `<id>/especialidades/` | — | `perfil/*`, `documentos/subir/`, `documentos/<id>/eliminar/`, `especialidades/asignar/`, `especialidades/<id>/quitar/` | `listar/`, `<id>/`, `<id>/documentos/`, `documentos/<id>/validar/`, `acreditaciones/*`, `especialidades/crear/ editar/ eliminar/` |
-| `PmCliente` | `api/pm/clientes/` | `registrar/`, `login/` | `perfil/`, `perfil/editar/`, `perfil/password/` | `listar/`, `<id>/` (compartido con Admin) | `<id>/editar/`, `<id>/eliminar/` |
+| `PmMedico` | `api/pm/medicos/` | `registrar/`, `login/`, `token/renovar/`, `directorio/`, `especialidades/listar/`, `<id>/especialidades/` | — | `perfil/*`, `documentos/subir/`, `documentos/<id>/eliminar/`, `especialidades/asignar/`, `especialidades/<id>/quitar/` | `listar/`, `<id>/`, `<id>/documentos/`, `documentos/<id>/validar/`, `acreditaciones/*`, `especialidades/crear/ editar/ eliminar/` |
+| `PmCliente` | `api/pm/clientes/` | `registrar/`, `login/`, `token/renovar/` | `perfil/`, `perfil/editar/`, `perfil/password/` | `listar/`, `<id>/` (compartido con Admin) | `<id>/editar/`, `<id>/eliminar/` |
 | `PmCita` | `api/pm/citas/` | — | `reservar/`, `cliente/<id>/listar/`, `<id>/cliente/cancelar\|posponer/` | `profesional/listar/`, `<id>/profesional/*` | `listar/` |
 | `PmVideo` | `api/pm/videos/` | — | `subir/`, `mis-videos/`, `mis-videos/<id>/eliminar/` | `listar/`, `<id>/`, `<id>/eliminar/` (compartido con Admin) | ídem |
 | `PmTerapia` | `api/pm/terapia/` | — | `mis-planes/`, `mis-planes/<id>/videos/`, `mis-planes/<id>/videos/subir/`, `mis-videos/<id>/eliminar/` | `ejercicios/*`, `planes/*`, `videos/<id>/retroalimentar/` | — |

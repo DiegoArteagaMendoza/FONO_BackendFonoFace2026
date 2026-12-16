@@ -2,6 +2,7 @@ from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework import status
+from rest_framework_simplejwt.exceptions import TokenError
 from rest_framework_simplejwt.tokens import RefreshToken
 
 from PmMedico.models import (
@@ -11,6 +12,7 @@ from PmMedico.models import (
 from PmMedico.serializer import (
     PM_ProfesionalRegistroSerializer, PM_ProfesionalSerializer, PM_ProfesionalDirectorioSerializer,
     PM_ProfesionalLoginSerializer, PM_ProfesionalCambiarPasswordSerializer,
+    PM_ProfesionalRenovarTokenSerializer,
     PM_AcreditacionSerializer, PM_ResolverAcreditacionSerializer,
     PM_DeshabilitarProfesionalSerializer,
     PM_Documento_RespaldoSerializer,
@@ -67,6 +69,32 @@ def profesional_login(request):
             'email_profesional': profesional.email_profesional,
         },
     })
+
+
+@api_view(['POST'])
+@permission_classes([AllowAny])  # El refresh es la credencial; el access ya pudo haber vencido
+def profesional_renovar_token(request):
+    """
+    Entrega un access nuevo a partir del refresh del login, para que la app
+    móvil no obligue a iniciar sesión cada vez que vence el access (60 min).
+
+    Solo acepta refresh emitidos para un profesional (claim 'id_profesional') y
+    vuelve a comprobar que la cuenta siga activa: una cuenta deshabilitada no
+    puede seguir renovando su sesión hasta que venza el refresh.
+    """
+    entrada = PM_ProfesionalRenovarTokenSerializer(data=request.data)
+    entrada.is_valid(raise_exception=True)
+
+    try:
+        refresh = RefreshToken(entrada.validated_data['refresh'])
+    except TokenError:
+        return Response({'error': 'La sesión expiró, inicie sesión nuevamente'}, status=status.HTTP_401_UNAUTHORIZED)
+
+    id_profesional = refresh.get('id_profesional')
+    if id_profesional is None or not PM_Profesional.objects.activos().filter(pk=id_profesional).exists():
+        return Response({'error': 'La sesión no es válida, inicie sesión nuevamente'}, status=status.HTTP_401_UNAUTHORIZED)
+
+    return Response({'access': str(refresh.access_token)})
 
 
 @api_view(['GET'])

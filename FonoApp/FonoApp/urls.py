@@ -12,6 +12,7 @@ urlpatterns = [
     path('api/info-general/', include('FonoAppInfoGeneral.urls')),
     path('api/voz/', include('FonoAppVoz.urls')),
     path('api/diagnostico/', include('FonoAppDiagnostico.urls')),
+    path('api/chatbot/', include('FonoAppChatbot.urls')),
 ]
 
 # Esto sirve los archivos físicos solo cuando se esta en modo desarrollo (DEBUG=True)

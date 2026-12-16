@@ -2,6 +2,7 @@ from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework import status
+from rest_framework_simplejwt.exceptions import TokenError
 from rest_framework_simplejwt.tokens import RefreshToken
 
 from Security.permissions import EsAdministrador, EsCliente, EsProfesional
@@ -11,6 +12,7 @@ from PmCliente.serializer import (
     PmClienteSerializer,
     PmClienteLoginSerializer,
     PmClienteCambiarPasswordSerializer,
+    PmClienteRenovarTokenSerializer,
 )
 
 
@@ -63,6 +65,28 @@ def cliente_login(request):
             'email_cliente': cliente.email_cliente,
         },
     })
+
+
+@api_view(['POST'])
+@permission_classes([AllowAny])  # El refresh es la credencial; el access ya pudo haber vencido
+def cliente_renovar_token(request):
+    """
+    Entrega un access nuevo a partir del refresh del login (app móvil).
+    Solo acepta refresh de paciente (claim 'id_cliente') con la cuenta activa.
+    """
+    entrada = PmClienteRenovarTokenSerializer(data=request.data)
+    entrada.is_valid(raise_exception=True)
+
+    try:
+        refresh = RefreshToken(entrada.validated_data['refresh'])
+    except TokenError:
+        return Response({'error': 'La sesión expiró, inicie sesión nuevamente'}, status=status.HTTP_401_UNAUTHORIZED)
+
+    id_cliente = refresh.get('id_cliente')
+    if id_cliente is None or not PmCliente.objects.activos().filter(pk=id_cliente).exists():
+        return Response({'error': 'La sesión no es válida, inicie sesión nuevamente'}, status=status.HTTP_401_UNAUTHORIZED)
+
+    return Response({'access': str(refresh.access_token)})
 
 
 @api_view(['GET'])

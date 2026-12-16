@@ -53,6 +53,38 @@ urlpatterns = [
     # USO: Retorna todos los datos serializados del usuario dueño del token enviado.
     # -------------------------------------------------------------------------
     path('me/', views.usuario_perfil, name='usuario-perfil'),
+
+    # =========================================================================
+    # CONTRASEÑAS: cambio propio (Admin/SuperAdmin) y solicitudes (Usuario)
+    # =========================================================================
+
+    # MÉTODO: PUT | URL: /api/usuarios/me/password/ | Requiere: Bearer (Admin o SuperAdmin)
+    # BODY: {"password_actual": "...", "password_nueva": "..."}
+    # RESPUESTA: {"mensaje"} | 400 {"error", "password_actual"|"password_nueva"} | 403 si es rol Usuario
+    path('me/password/', views.usuario_cambiar_password, name='usuario-cambiar-password'),
+
+    # MÉTODO: POST | URL: /api/usuarios/solicitudes-password/crear/ | Requiere: Bearer (rol Usuario)
+    # BODY: {"password_actual", "password_nueva", "motivo" (opcional)}
+    # La nueva contraseña se guarda hasheada hasta que un Admin/SuperAdmin la apruebe.
+    # Una nueva solicitud anula la pendiente anterior. RESPUESTA: la solicitud (201).
+    path('solicitudes-password/crear/', views.solicitud_password_crear, name='solicitud-password-crear'),
+
+    # MÉTODO: POST | URL: /api/usuarios/solicitudes-password/olvido/ | Acceso: público (login)
+    # BODY: {"email", "password_nueva", "motivo" (opcional)}
+    # RESPUESTA: 202 {"mensaje"} siempre igual, exista o no la cuenta.
+    path('solicitudes-password/olvido/', views.solicitud_password_olvido, name='solicitud-password-olvido'),
+
+    # MÉTODO: GET | URL: /api/usuarios/solicitudes-password/mias/ | Requiere: Bearer
+    path('solicitudes-password/mias/', views.solicitudes_password_mias, name='solicitudes-password-mias'),
+
+    # MÉTODO: GET | URL: /api/usuarios/solicitudes-password/listar/?estado=PENDIENTE
+    # Requiere: Bearer (Admin o SuperAdmin)
+    path('solicitudes-password/listar/', views.solicitudes_password_listar, name='solicitudes-password-listar'),
+
+    # MÉTODO: PATCH | URL: /api/usuarios/solicitudes-password/<codigo>/resolver/
+    # Requiere: Bearer (Admin o SuperAdmin) | BODY: {"accion": "aprobar"|"rechazar", "observacion"?}
+    # Al aprobar, la contraseña propuesta pasa a la cuenta. Avisa al solicitante por correo.
+    path('solicitudes-password/<uuid:codigo>/resolver/', views.solicitud_password_resolver, name='solicitud-password-resolver'),
     
     # -------------------------------------------------------------------------
     # MÉTODO: DELETE

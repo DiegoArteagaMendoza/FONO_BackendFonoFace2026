@@ -36,6 +36,7 @@ ALLOWED_HOSTS = env_list('ALLOWED_HOSTS', 'localhost,127.0.0.1')
 
 DEV_APPS = [
     'FonoAppAdministracion',
+    'FonoAppChatbot',
     'FonoAppCuidados',
     'FonoAppDiagnostico',
     'FonoAppInformacion',
