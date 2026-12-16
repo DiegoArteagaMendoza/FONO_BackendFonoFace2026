@@ -195,6 +195,11 @@ class PM_ProfesionalLoginSerializer(serializers.Serializer):
     password = serializers.CharField(write_only=True, style={'input_type': 'password'})
 
 
+class PM_ProfesionalRenovarTokenSerializer(serializers.Serializer):
+    """Body de POST /api/pm/medicos/token/renovar/: el refresh que entregó el login."""
+    refresh = serializers.CharField()
+
+
 class PM_ProfesionalCambiarPasswordSerializer(serializers.Serializer):
     password_actual = serializers.CharField(write_only=True)
     password_nueva = serializers.CharField(write_only=True, min_length=8)

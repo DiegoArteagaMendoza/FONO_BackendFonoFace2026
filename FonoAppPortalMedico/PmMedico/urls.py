@@ -18,6 +18,11 @@ urlpatterns = [
     # RESPUESTA: {"refresh": "...", "access": "...", "profesional": {...}}
     path('login/', views.profesional_login, name='profesional-login'),
 
+    # MÉTODO: POST | URL: /api/pm/medicos/token/renovar/ | Acceso: público
+    # BODY: {"refresh": "<refresh del login>"}
+    # RESPUESTA: {"access": "..."} | 401 si el refresh venció o la cuenta está inactiva.
+    path('token/renovar/', views.profesional_renovar_token, name='profesional-renovar-token'),
+
     # MÉTODO: GET | URL: /api/pm/medicos/perfil/ | Requiere: Bearer <token profesional>
     path('perfil/', views.profesional_perfil, name='profesional-perfil'),
 

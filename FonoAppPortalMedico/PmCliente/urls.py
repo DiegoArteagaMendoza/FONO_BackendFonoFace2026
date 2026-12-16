@@ -28,6 +28,13 @@ urlpatterns = [
     path('login/', views.cliente_login, name='cliente-login'),
 
     # -------------------------------------------------------------------------
+    # MÉTODO: POST | URL: /api/pm/clientes/token/renovar/ | Acceso: público
+    # BODY: {"refresh": "<refresh del login>"}
+    # RESPUESTA: {"access": "..."} | 401 si el refresh venció o la cuenta está inactiva.
+    # -------------------------------------------------------------------------
+    path('token/renovar/', views.cliente_renovar_token, name='cliente-renovar-token'),
+
+    # -------------------------------------------------------------------------
     # MÉTODO: GET | URL: /api/pm/clientes/perfil/
     # HEADERS: { "Authorization": "Bearer <token del paciente>" }
     # RESPUESTA: Los datos del paciente autenticado.
