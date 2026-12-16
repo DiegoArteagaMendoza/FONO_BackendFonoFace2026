@@ -4,8 +4,18 @@ from rest_framework.permissions import IsAuthenticated, AllowAny
 from rest_framework.response import Response
 from rest_framework import status
 from rest_framework_simplejwt.tokens import RefreshToken
-from FonoAppAdministracion.models import FonoApp_Administracion, FonoApp_Banner_Inicio, FonoApp_Banner_Inicio_Imagenes
-from FonoAppAdministracion.serializer import FonoApp_Serializer, FonoApp_Banner_ImagenSerializer, FonoApp_Banner_InicioSerializer
+from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError as DjangoValidationError
+from FonoAppAdministracion.models import (
+    FonoApp_Administracion, FonoApp_Banner_Inicio, FonoApp_Banner_Inicio_Imagenes, FonoApp_Solicitud_Password,
+)
+from FonoAppAdministracion.serializer import (
+    FonoApp_Serializer, FonoApp_Banner_ImagenSerializer, FonoApp_Banner_InicioSerializer,
+    FonoApp_CambiarPasswordSerializer, FonoApp_SolicitudPasswordCrearSerializer,
+    FonoApp_SolicitudPasswordPublicaSerializer, FonoApp_SolicitudPasswordResolverSerializer,
+    FonoApp_SolicitudPasswordSerializer,
+)
+from FonoAppAdministracion.correos import avisar_nueva_solicitud, avisar_resolucion
 from FonoAppFunciones.authentication import CustomJWTAuthentication, reCaptcha
 
 @api_view(['POST'])
@@ -139,6 +149,12 @@ def usuario_actualizar_password(request, rut):
             status=status.HTTP_403_FORBIDDEN,
         )
 
+    if request.user.rut == rut and not request.user.is_staff:
+        return Response(
+            {'error': 'Tu rol no permite cambiar la contraseña directamente. Envía una solicitud a un administrador.'},
+            status=status.HTTP_403_FORBIDDEN,
+        )
+
     nueva_password = request.data.get('password')
 
     if not nueva_password:
@@ -185,6 +201,14 @@ def usuario_editar_parcial(request, rut):
     if not es_propia_cuenta and not request.user.is_superuser:
         return Response({'error': 'Requiere rol SuperAdmin (is_superuser) para editar la cuenta de otro usuario'}, status=status.HTTP_403_FORBIDDEN)
 
+    # El rol Usuario no cambia su contraseña directamente: la solicita a un
+    # Admin o SuperAdmin (ver solicitud_password_crear).
+    if password and es_propia_cuenta and not request.user.is_staff:
+        return Response(
+            {'error': 'Tu rol no permite cambiar la contraseña directamente. Envía una solicitud a un administrador.'},
+            status=status.HTTP_403_FORBIDDEN,
+        )
+
     # Llamamos al método especializado que creamos en el queryset
     actualizado = FonoApp_Administracion.objects.editar_usuario_parcial(
         rut=rut,
@@ -198,6 +222,166 @@ def usuario_editar_parcial(request, rut):
         return Response({'mensaje': 'Usuario actualizado correctamente'}, status=status.HTTP_200_OK)
     
     return Response({'error': 'Usuario no encontrado o RUT incorrecto'}, status=status.HTTP_404_NOT_FOUND)
+
+# ========================================
+# CONTRASEÑAS: cambio propio y solicitudes
+# ========================================
+# Reglas (modelo de 3 roles):
+# - Admin y SuperAdmin cambian su propia contraseña (me/password/).
+# - Usuario la SOLICITA (con sesión, o desde el login si la olvidó) y un
+#   Admin o SuperAdmin aprueba o rechaza. La contraseña propuesta viaja una
+#   sola vez, se guarda hasheada y nadie más la ve.
+
+def _detalle_validacion(error):
+    return error.message_dict if hasattr(error, 'message_dict') else {'error': error.messages}
+
+
+@api_view(['PUT'])
+@authentication_classes([CustomJWTAuthentication])
+@permission_classes([IsAuthenticated])
+def usuario_cambiar_password(request):
+    """Cambio de la contraseña propia. Exclusivo de Admin y SuperAdmin; exige la actual."""
+    entrada = FonoApp_CambiarPasswordSerializer(data=request.data)
+    if not entrada.is_valid():
+        return Response(entrada.errors, status=status.HTTP_400_BAD_REQUEST)
+
+    if not request.user.is_staff:
+        return Response(
+            {'error': 'Tu rol no permite cambiar la contraseña directamente. Envía una solicitud a un administrador.'},
+            status=status.HTTP_403_FORBIDDEN,
+        )
+
+    exito, mensaje, errores = FonoApp_Administracion.objects.cambiar_password_propia(
+        request.user, entrada.validated_data['password_actual'], entrada.validated_data['password_nueva'],
+    )
+    if exito:
+        return Response({'mensaje': mensaje}, status=status.HTTP_200_OK)
+    return Response({'error': mensaje, **errores}, status=status.HTTP_400_BAD_REQUEST)
+
+
+@api_view(['POST'])
+@authentication_classes([CustomJWTAuthentication])
+@permission_classes([IsAuthenticated])
+def solicitud_password_crear(request):
+    """El rol Usuario, con sesión, pide cambiar su contraseña. Exige la actual."""
+    if request.user.is_staff:
+        return Response(
+            {'error': 'Los administradores cambian su contraseña directamente desde su cuenta.'},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    entrada = FonoApp_SolicitudPasswordCrearSerializer(data=request.data)
+    if not entrada.is_valid():
+        return Response(entrada.errors, status=status.HTTP_400_BAD_REQUEST)
+    datos = entrada.validated_data
+
+    if not request.user.check_password(datos['password_actual']):
+        return Response(
+            {'error': 'La contraseña actual no es correcta.', 'password_actual': ['La contraseña actual no es correcta.']},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    if datos['password_actual'] == datos['password_nueva']:
+        return Response({'password_nueva': ['Debe ser distinta de la actual.']}, status=status.HTTP_400_BAD_REQUEST)
+
+    try:
+        solicitud = FonoApp_Solicitud_Password.objects.solicitar(
+            request.user, datos['password_nueva'], datos['motivo'], origen='PANEL',
+        )
+    except DjangoValidationError as error:
+        return Response(_detalle_validacion(error), status=status.HTTP_400_BAD_REQUEST)
+
+    avisar_nueva_solicitud(solicitud, FonoApp_Administracion.objects.filter(is_staff=True, estado=True))
+    return Response(FonoApp_SolicitudPasswordSerializer(solicitud).data, status=status.HTTP_201_CREATED)
+
+
+RESPUESTA_OLVIDO = {
+    'mensaje': 'Si el correo corresponde a una cuenta habilitada para solicitarlo, la solicitud quedó registrada. '
+               'Cuando un administrador la apruebe podrás ingresar con la contraseña que elegiste.'
+}
+
+
+@api_view(['POST'])
+@authentication_classes([])
+@permission_classes([AllowAny])
+def solicitud_password_olvido(request):
+    """
+    Desde el login, sin sesión ("olvidé mi contraseña"). Responde SIEMPRE lo
+    mismo exista o no el correo, para no revelar qué cuentas existen. La
+    identidad la confirma el administrador antes de aprobar.
+    """
+    entrada = FonoApp_SolicitudPasswordPublicaSerializer(data=request.data)
+    if not entrada.is_valid():
+        return Response(entrada.errors, status=status.HTTP_400_BAD_REQUEST)
+    datos = entrada.validated_data
+
+    # Fortaleza básica sin depender de la cuenta (no revela si existe).
+    try:
+        validate_password(datos['password_nueva'])
+    except DjangoValidationError as error:
+        return Response({'password_nueva': error.messages}, status=status.HTTP_400_BAD_REQUEST)
+
+    usuario = FonoApp_Administracion.objects.filter(email__iexact=datos['email'].strip()).first()
+    if usuario and usuario.estado and not usuario.is_staff:
+        try:
+            solicitud = FonoApp_Solicitud_Password.objects.solicitar(
+                usuario, datos['password_nueva'], datos['motivo'], origen='LOGIN',
+            )
+        except DjangoValidationError as error:
+            detalle = _detalle_validacion(error)
+            if 'password_nueva' in detalle:
+                return Response({'password_nueva': detalle['password_nueva']}, status=status.HTTP_400_BAD_REQUEST)
+        else:
+            avisar_nueva_solicitud(solicitud, FonoApp_Administracion.objects.filter(is_staff=True, estado=True))
+
+    return Response(RESPUESTA_OLVIDO, status=status.HTTP_202_ACCEPTED)
+
+
+@api_view(['GET'])
+@authentication_classes([CustomJWTAuthentication])
+@permission_classes([IsAuthenticated])
+def solicitudes_password_mias(request):
+    """Historial de solicitudes del usuario autenticado."""
+    solicitudes = FonoApp_Solicitud_Password.objects.de_usuario(request.user).con_detalles()
+    return Response(FonoApp_SolicitudPasswordSerializer(solicitudes, many=True).data)
+
+
+@api_view(['GET'])
+@authentication_classes([CustomJWTAuthentication])
+@permission_classes([IsAuthenticated])
+def solicitudes_password_listar(request):
+    """Bandeja de solicitudes para Admin y SuperAdmin. ?estado=PENDIENTE filtra."""
+    if not request.user.is_staff:
+        return Response({'error': 'Requiere rol Admin o SuperAdmin'}, status=status.HTTP_403_FORBIDDEN)
+
+    solicitudes = FonoApp_Solicitud_Password.objects.con_detalles()
+    estado = (request.query_params.get('estado') or '').upper()
+    if estado:
+        if estado not in FonoApp_Solicitud_Password.Estado.values:
+            return Response({'error': 'Estado no válido'}, status=status.HTTP_400_BAD_REQUEST)
+        solicitudes = solicitudes.filter(estado=estado)
+    return Response(FonoApp_SolicitudPasswordSerializer(solicitudes, many=True).data)
+
+
+@api_view(['PATCH'])
+@authentication_classes([CustomJWTAuthentication])
+@permission_classes([IsAuthenticated])
+def solicitud_password_resolver(request, codigo):
+    """Aprueba o rechaza una solicitud pendiente (Admin o SuperAdmin)."""
+    entrada = FonoApp_SolicitudPasswordResolverSerializer(data=request.data)
+    if not entrada.is_valid():
+        return Response(entrada.errors, status=status.HTTP_400_BAD_REQUEST)
+
+    solicitud, error, codigo_http = FonoApp_Solicitud_Password.objects.resolver(
+        codigo,
+        request.user,
+        aprobar=entrada.validated_data['accion'] == 'aprobar',
+        observacion=entrada.validated_data['observacion'],
+    )
+    if error:
+        return Response({'error': error}, status=codigo_http)
+
+    avisar_resolucion(solicitud)
+    return Response(FonoApp_SolicitudPasswordSerializer(solicitud).data, status=status.HTTP_200_OK)
+
 
 # ========================================
 # BANNER

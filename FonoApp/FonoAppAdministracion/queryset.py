@@ -1,6 +1,10 @@
 from django.db import models
 from django.contrib.auth.base_user import BaseUserManager
 from django.contrib.auth.hashers import make_password
+from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db import transaction
+from django.utils import timezone
 
 class FonoAPP_Queryset(models.QuerySet):
     def is_activo(self, rut):
@@ -72,6 +76,31 @@ class FonoAPP_Manager(BaseUserManager.from_queryset(FonoAPP_Queryset)):
         
         return filas_actualizadas > 0
     
+    def cambiar_password_propia(self, usuario, password_actual, password_nueva):
+        """
+        Cambio de contraseña de la propia cuenta, reservado a Admin y SuperAdmin
+        (is_staff). El rol Usuario no cambia su contraseña directamente: la
+        solicita (ver FonoApp_Solicitud_Password_Queryset.solicitar).
+
+        Exige la contraseña actual (un token robado no basta para quedarse con
+        la cuenta) y aplica los validadores de Django a la nueva.
+        Retorna (exito, mensaje, errores_por_campo).
+        """
+        if not usuario.is_staff:
+            return False, 'Tu rol no permite cambiar la contraseña directamente. Envía una solicitud a un administrador.', {}
+        if not usuario.check_password(password_actual or ''):
+            return False, 'La contraseña actual no es correcta.', {'password_actual': ['La contraseña actual no es correcta.']}
+        if password_actual == password_nueva:
+            return False, 'La nueva contraseña debe ser distinta de la actual.', {'password_nueva': ['Debe ser distinta de la actual.']}
+        try:
+            validate_password(password_nueva, user=usuario)
+        except DjangoValidationError as error:
+            return False, 'La nueva contraseña no es segura.', {'password_nueva': error.messages}
+
+        usuario.set_password(password_nueva)
+        usuario.save(update_fields=['password'])
+        return True, 'Contraseña actualizada correctamente.', {}
+
     def editar_usuario_parcial(self, rut, estado=None, is_staff=None, is_superuser=None, password=None):
         """
         Actualiza el estado (activo/inactivo), permisos (staff, rol máximo) y
@@ -170,3 +199,88 @@ class FonoApp_Banner_Queryset(models.QuerySet):
 
         return True, "Imagen del banner actualizada correctamente."
         
+
+
+# =======================================
+# SOLICITUDES DE CAMBIO DE CONTRASEÑA
+# =======================================
+
+class FonoApp_Solicitud_Password_Queryset(models.QuerySet):
+    def pendientes(self):
+        return self.filter(estado='PENDIENTE')
+
+    def con_detalles(self):
+        return self.select_related('usuario', 'resuelta_por')
+
+    def de_usuario(self, usuario):
+        return self.filter(usuario=usuario)
+
+    def solicitar(self, usuario, password_nueva, motivo='', origen='PANEL'):
+        """
+        Registra la solicitud de un usuario sin rol administrativo.
+
+        - Solo para el rol Usuario: Admin y SuperAdmin cambian la suya directo.
+        - La contraseña se valida con los validadores de Django y se guarda
+          hasheada (quien aprueba nunca la ve).
+        - Una sola pendiente por usuario: una nueva anula la anterior, así el
+          administrador nunca aprueba una contraseña que el usuario ya
+          reemplazó por otra.
+        Lanza DjangoValidationError (con message_dict) si algo no cumple.
+        """
+        if usuario.is_staff or usuario.is_superuser:
+            raise DjangoValidationError(
+                {'usuario': ['Los administradores cambian su contraseña directamente desde su cuenta.']}
+            )
+        if not usuario.estado:
+            raise DjangoValidationError({'usuario': ['La cuenta está inactiva.']})
+        try:
+            validate_password(password_nueva, user=usuario)
+        except DjangoValidationError as error:
+            raise DjangoValidationError({'password_nueva': error.messages})
+
+        with transaction.atomic():
+            self.filter(usuario=usuario, estado='PENDIENTE').update(
+                estado='ANULADA', password_propuesta='', fecha_resolucion=timezone.now(),
+                observacion='Reemplazada por una solicitud más reciente.',
+            )
+            return self.create(
+                usuario=usuario,
+                password_propuesta=make_password(password_nueva),
+                motivo=(motivo or '').strip()[:500],
+                origen=origen,
+            )
+
+    def resolver(self, codigo, administrador, aprobar, observacion=''):
+        """
+        Aprueba o rechaza una solicitud PENDIENTE. Solo Admin o SuperAdmin.
+        Al aprobar, el hash propuesto pasa a ser la contraseña de la cuenta.
+        En ambos casos el hash deja de guardarse en la solicitud.
+        Retorna (solicitud | None, mensaje_error | None, status_http).
+        """
+        if not (administrador.is_staff or administrador.is_superuser):
+            return None, 'Requiere rol Admin o SuperAdmin para resolver solicitudes.', 403
+
+        with transaction.atomic():
+            solicitud = self.select_for_update().select_related('usuario').filter(codigo=codigo).first()
+            if solicitud is None:
+                return None, 'Solicitud no encontrada.', 404
+            if solicitud.estado != 'PENDIENTE':
+                return None, 'La solicitud ya fue resuelta.', 400
+
+            if aprobar:
+                if not solicitud.usuario.estado:
+                    return None, 'La cuenta del solicitante está inactiva: actívela antes de aprobar.', 400
+                solicitud.usuario.password = solicitud.password_propuesta
+                solicitud.usuario.save(update_fields=['password'])
+                solicitud.estado = 'APROBADA'
+            else:
+                solicitud.estado = 'RECHAZADA'
+
+            solicitud.password_propuesta = ''
+            solicitud.resuelta_por = administrador
+            solicitud.fecha_resolucion = timezone.now()
+            solicitud.observacion = (observacion or '').strip()[:500]
+            solicitud.save(update_fields=[
+                'estado', 'password_propuesta', 'resuelta_por', 'fecha_resolucion', 'observacion',
+            ])
+        return solicitud, None, 200

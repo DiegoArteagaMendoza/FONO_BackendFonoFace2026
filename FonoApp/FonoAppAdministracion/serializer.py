@@ -1,5 +1,7 @@
 from rest_framework import serializers
-from FonoAppAdministracion.models import FonoApp_Administracion, FonoApp_Banner_Inicio, FonoApp_Banner_Inicio_Imagenes
+from FonoAppAdministracion.models import (
+    FonoApp_Administracion, FonoApp_Banner_Inicio, FonoApp_Banner_Inicio_Imagenes, FonoApp_Solicitud_Password,
+)
 from FonoAppFunciones.archivos import url_absoluta
 
 class FonoApp_Banner_ImagenSerializer(serializers.ModelSerializer):
@@ -100,3 +102,58 @@ class FonoApp_Serializer(serializers.ModelSerializer):
             instance.save() # Guardamos el cambio de la contraseña
             
         return instance
+
+
+# =========================================================
+# CONTRASEÑAS: cambio propio y solicitudes
+# =========================================================
+
+class FonoApp_CambiarPasswordSerializer(serializers.Serializer):
+    """Body de PUT /api/usuarios/me/password/ (solo Admin y SuperAdmin)."""
+    password_actual = serializers.CharField(write_only=True)
+    password_nueva = serializers.CharField(write_only=True, min_length=8)
+
+
+class FonoApp_SolicitudPasswordCrearSerializer(serializers.Serializer):
+    """Body de POST /api/usuarios/solicitudes-password/crear/ (rol Usuario con sesión)."""
+    password_actual = serializers.CharField(write_only=True)
+    password_nueva = serializers.CharField(write_only=True, min_length=8)
+    motivo = serializers.CharField(required=False, allow_blank=True, default='', max_length=500)
+
+
+class FonoApp_SolicitudPasswordPublicaSerializer(serializers.Serializer):
+    """Body de POST /api/usuarios/solicitudes-password/olvido/ (sin sesión, desde el login)."""
+    email = serializers.EmailField()
+    password_nueva = serializers.CharField(write_only=True, min_length=8)
+    motivo = serializers.CharField(required=False, allow_blank=True, default='', max_length=500)
+
+
+class FonoApp_SolicitudPasswordResolverSerializer(serializers.Serializer):
+    """Body de PATCH /api/usuarios/solicitudes-password/<codigo>/resolver/."""
+    accion = serializers.ChoiceField(choices=['aprobar', 'rechazar'])
+    observacion = serializers.CharField(required=False, allow_blank=True, default='', max_length=500)
+
+
+class FonoApp_SolicitudPasswordSerializer(serializers.ModelSerializer):
+    """
+    Lo que ve el panel de una solicitud. Sin ids (Specs punto 4) y, por
+    supuesto, sin el hash de la contraseña propuesta.
+    """
+    usuario_nombre = serializers.CharField(source='usuario.nombre', read_only=True)
+    usuario_email = serializers.CharField(source='usuario.email', read_only=True)
+    usuario_rut = serializers.CharField(source='usuario.rut', read_only=True)
+    estado_display = serializers.CharField(source='get_estado_display', read_only=True)
+    origen_display = serializers.CharField(source='get_origen_display', read_only=True)
+    resuelta_por_nombre = serializers.SerializerMethodField()
+
+    class Meta:
+        model = FonoApp_Solicitud_Password
+        fields = [
+            'codigo', 'usuario_nombre', 'usuario_email', 'usuario_rut', 'motivo',
+            'origen', 'origen_display', 'estado', 'estado_display', 'fecha_solicitud',
+            'resuelta_por_nombre', 'fecha_resolucion', 'observacion',
+        ]
+        read_only_fields = fields
+
+    def get_resuelta_por_nombre(self, solicitud):
+        return solicitud.resuelta_por.nombre if solicitud.resuelta_por else None
